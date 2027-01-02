@@ -1190,3 +1190,208 @@ print("xenc.dtype: ", xenc.dtype)
 plt.imshow(xenc)
 # display the picture on screen
 plt.show()
+
+print("***** Calculating activation (w.x + b) of each neuron by feeding inputs to it along with randomly generated weights. *****")
+# Performing w.x part of calculations that happen at each neuron out of w.x + b
+W = torch.randn((27, 27)) # Normal Distribution to generate random numbers. Centered around 0 but few numbers spread across to -3 and +3 ....
+wx = xenc @ W
+print("xenc @ W: ", wx)
+print("xenc @ W[3, 13]: ", wx[3, 13])
+
+####################################################################################################
+print("***** Calculating Exponents bcoz xenc @ W can give ANY number (negative or positive) & Probabilities must be (1) positive and (2) add up to 1. *****")
+"""
+=====================================================================
+FROM NETWORK OUTPUT TO PROBABILITIES (SOFTMAX)
+around 1:23:00 of the lecture
+=====================================================================
+
+THE PROBLEM
+xenc @ W can give ANY number (negative or positive).
+Probabilities must be (1) positive and (2) add up to 1.
+
+
+THE PIPELINE
+
+    xs          one_hot        @ W          exp          / row sum
+    (5,)  ---->  (5, 27) ----> (5, 27) ----> (5, 27) ----> (5, 27)
+    indices      xenc          logits        counts        probs
+                               any number    positive      sums to 1
+
+
+WHAT exp(x) = e^x DOES   (e ≈ 2.718)
+
+  exp(x)
+    7 |                                                  *
+    6 |                                                *
+    5 |                                              *
+    4 |                                            *
+    3 |                                         *
+    2 |                                     *
+    1 |                              *
+    0 |*         *         *
+      +---------+---------+---------+---------+---------+--  x
+     -3        -2        -1         0         1         2
+
+    x        -3     -2     -1     0     1      2      3
+    exp(x)   0.05   0.14   0.37   1     2.72   7.39   20.09
+
+    - negative x gives a number between 0 and 1
+    - x = 0 gives 1
+    - positive x gives a number bigger than 1, growing fast
+    - never negative
+    - bigger x always gives bigger exp(x), so ranking is preserved
+
+
+EXAMPLE WITH 3 CHARACTERS
+
+    char    logit    exp = "count"    count / total = prob
+    ----    -----    -------------    --------------------
+    a        2.0     7.39             0.84
+    b        0.0     1.00             0.11
+    c       -1.0     0.37             0.04
+                     total 8.76       total 1 (apart from rounding)
+
+    as bars:
+    a  ##########################################  0.84
+    b  ######                                      0.11
+    c  ##                                          0.04
+
+
+WHY ARE THEY CALLED "LOG-COUNTS"?
+exp and log undo each other. In the N matrix, 'ej' has count 55:
+    log(55) ≈ 4.01       exp(4.01) ≈ 55
+So we interpret the network output as the log of a count.
+
+
+WHY DO THIS AT ALL?
+We get valid probabilities, and every step is smooth, so
+backpropagation can work out how to change W. Training then pushes
+up the probability of the correct next character.
+W is still random here, so these probabilities are only guesses.
+=====================================================================
+"""
+
+# requires: torch, xenc and W from the earlier cells
+
+# multiply inputs by weights: (5, 27) @ (27, 27) -> (5, 27)
+# each row of logits is the row of W for that input character
+# these are "log-counts" and can be any number
+logits = xenc @ W
+
+# apply e^x to every element: all values become positive
+# these play the role of the counts in N (but need not be whole numbers)
+counts = logits.exp()
+
+# counts.sum(1, keepdims=True) adds across the columns: shape (5, 1)
+# dividing makes each row add up to 1
+# (keepdims=True makes sure each row is divided by its OWN total)
+probs = counts / counts.sum(1, keepdims=True)
+
+# show the probabilities: one row per input, one column per next character
+print(probs)
+
+# check: every row should add up to 1
+print(probs.sum(1))
+
+# check: shape is (5, 27)
+print(probs.shape)
+
+"""
+=====================================================================
+NOTES: THE SOFTMAX ACTIVATION FUNCTION
+=====================================================================
+
+WHAT IS IT?
+A function that turns a list of ANY numbers (logits) into
+probabilities, in two steps:  (1) exponentiate  (2) divide by total
+
+    softmax(zᵢ) = exp(zᵢ) / (exp(z₁) + exp(z₂) + ... + exp(zₙ))
+
+
+WHY DO WE USE IT IN OUR CODE?
+Our network computes xenc @ W. The result can be negative or larger
+than 1, so it is not a probability. We need, for each input, 27
+numbers that are positive and add up to 1:
+"how likely is each character to come next?"
+We need those probabilities to compute the NLL loss.
+
+
+EXAMPLE
+
+    logits            exp                    divide by 8.76
+    [ 2,  0, -1] ---> [7.39, 1.00, 0.37] ---> [0.84, 0.11, 0.04]
+
+    logits (before)                probabilities (after)
+    a   2  |########               a  0.84  |#################
+    b   0  |                       b  0.11  |##
+    c  -1  ####|                   c  0.04  |#
+
+
+WHAT TO NOTICE
+    - every output is between 0 and 1, and they sum to 1
+      (apart from rounding)
+    - the biggest input stays the biggest, and gaps get magnified
+    - "soft": the others still get a share (a hard max gives 1, 0, 0)
+
+    logits          probabilities         effect
+    -------------   ------------------    -------------------------
+    [ 0,  0,  0]    [0.33, 0.33, 0.33]    no preference
+    [ 2,  0, -1]    [0.84, 0.11, 0.04]    prefers a
+    [ 4,  0, -2]    [0.98, 0.02, 0.00]    doubled: more confident
+    [12, 10,  9]    [0.84, 0.11, 0.04]    added 10: no change
+
+
+=====================================================================
+>>> WHERE AND HOW WE USED IT <<<
+=====================================================================
+
+    xs -> one_hot -> @ W -> [ SOFTMAX ] -> probs -> NLL loss
+                                 ^
+                                 |
+                              we are here
+
+    logits = xenc @ W
+    counts = logits.exp()                          # softmax step 1
+    probs = counts / counts.sum(1, keepdims=True)  # softmax step 2
+
+COUNTING MODEL (earlier): we divided N by its row totals. That is
+only step 2, because counts are already non-negative.
+
+NEURAL NETWORK (now): logits can be negative, so exp comes first.
+
+LOSS: for "emma" (. e m m a .) pick the probability of each correct
+next character and average -log of them:
+    probs[0, 5], probs[1, 13], probs[2, 13], probs[3, 1], probs[4, 0]
+
+
+PYTORCH BUILT-INS
+
+    import torch.nn.functional as F
+
+    probs2 = F.softmax(logits, dim=1)
+    print(torch.allclose(probs, probs2))   # True
+
+    loss = F.cross_entropy(logits, ys)     # softmax + average NLL
+
+F.cross_entropy takes the LOGITS, so do not apply softmax before it.
+
+
+WHY "ACTIVATION FUNCTION"?
+It transforms a layer's output. Unlike tanh in micrograd, which works
+on one number at a time, softmax looks at the WHOLE ROW together,
+because it needs the total.
+=====================================================================
+"""
+# This below code creates the Bar Graph showcasing the concepts of softmax activation function. Before and After values.
+z = torch.tensor([2.0, 0.0, -1.0])
+p = torch.softmax(z, dim=0)
+
+x = torch.arange(3)
+plt.bar(x - 0.2, z, width=0.4, label='logits')
+plt.bar(x + 0.2, p, width=0.4, label='probabilities')
+plt.xticks(x, ['a', 'b', 'c'])
+plt.legend()
+plt.show()
+####################################################################################################
+
