@@ -2,6 +2,7 @@ from pathlib import Path
 
 import torch
 import matplotlib.pyplot as plt
+import torch.nn.functional as F
 
 file_path = Path(__file__).parent / "names.txt"
 words = file_path.read_text(encoding="utf-8").splitlines()
@@ -536,7 +537,9 @@ for i in range(20):
 
 #######################################################################################################################
 
-P = N.float()
+# This '1' is added to avoid getting 0 probability bcoz log(0) will be INFINITY.
+# There are some conbinations that have 0 combinations like 'jq'. Video 01:02:00 discusses
+P = (N+1).float()
 print("P.sum(): ", P.sum()) # Sum of all the elements in N (27 * 27 matrix)
 #print("N.float(): ", N.float())
 
@@ -556,7 +559,7 @@ print("p_sum0.shape: ", p_sum0.shape, "\nP.sum(0): ", p_sum0)
 p_sum1 = P.sum(1, keepdim=True)
 print("p_sum1.shape: ", p_sum1.shape, "\nP.sum(1): ", p_sum1)
 
-# Explanation of this next step is below the print statements ....
+# Explanation of this below step (what is 'P'?) is below the print statements ....
 P = P / P.sum(1, keepdim=True)
 print("P / P.sum(1, keepdim=True): ", P)
 print("P[0].sum(): ", P[0].sum())
@@ -628,14 +631,562 @@ for i in range(5):
       break
   print(''.join(out))
 
+#####################################################################################################
 
-print("\n\n########## Printing biagrams along with their Probability ###########\n")
+print("\n\n########## Printing biagrams along with their Log Probabilities ###########\n")
+log_likelihood = 0.0
+n = 0
+
 for w in words[:3]:
+  #for w in ["andrejq"]:
   chs = ['.'] + list(w) + ['.']
   for ch1, ch2 in zip(chs, chs[1:]):
     ix1 = stoi[ch1]
     ix2 = stoi[ch2]
     # prob = P[ix1, ix2] is the probability that ch2 comes next, given that the current character is ch1.
     prob = P[ix1, ix2]
-    print(f'{ch1}{ch2}: {prob:.4f}')
+    # Explanation of all these logarithmic concepts is just after this code block ....
+    logprob = torch.log(prob)
+    log_likelihood += logprob
+    n += 1
+    print(f'{ch1}{ch2}: {prob:.4f}: {logprob:.4f}')
 
+print(f'{log_likelihood:.4f}')
+
+# nll -> Negative Log Likelihood ....
+nll = -log_likelihood
+print(f'{nll=}')
+print("nll/n: ", f'{nll/n}')
+
+"""
+=====================================================================
+NOTES: LIKELIHOOD, LOG LIKELIHOOD AND NEGATIVE LOG LIKELIHOOD (NLL)
+Karpathy's lecture (bigram character model), around 57:00
+https://www.youtube.com/watch?v=PaCmpygFfXo&list=PLAqhIrjkxbuWI23v9cThsA9GvCAUhRvKZ&index=2
+=====================================================================
+
+
+0. THE CODE THESE NOTES EXPLAIN
+---------------------------------------------------------------------
+    log_likelihood = 0.0
+    n = 0
+
+    for w in words[:3]:
+        chs = ['.'] + list(w) + ['.']
+        for ch1, ch2 in zip(chs, chs[1:]):
+            ix1 = stoi[ch1]
+            ix2 = stoi[ch2]
+            # probability that ch2 comes next, given current char is ch1
+            prob = P[ix1, ix2]
+            logprob = torch.log(prob)
+            log_likelihood += logprob
+            n += 1
+            print(f'{ch1}{ch2}: {prob:.4f}: {logprob:.4f}')
+
+    print(f'{log_likelihood:.4f}')
+
+    nll = -log_likelihood          # Negative Log Likelihood
+    print(f'{nll=}')
+    print("nll/n: ", f'{nll/n}')   # average NLL = our loss
+
+
+1. THE BIG QUESTION: HOW GOOD IS THE MODEL?
+---------------------------------------------------------------------
+We built a table P of bigram probabilities.
+P[ix1, ix2] = probability that character ix2 comes after ix1.
+
+Now we need ONE number that says how good this table is.
+
+Idea: look at the real data. For every bigram that actually occurs,
+ask "what probability did my model give to this?"
+A good model gives high probability to what really happened.
+
+'.' marks the start and the end of a word.
+So "emma" becomes . e m m a .  which has 5 bigrams.
+
+    bigram    prob      log(prob)
+    ------    ------    ---------
+    .e        0.0478    -3.04
+    em        0.0377    -3.28
+    mm        0.0253    -3.68
+    ma        0.3899    -0.94
+    a.        0.1960    -1.63
+
+
+2. LIKELIHOOD
+---------------------------------------------------------------------
+Likelihood = probability the model gives to the whole data.
+We get it by MULTIPLYING the bigram probabilities:
+
+    0.0478 × 0.0377 × 0.0253 × 0.3899 × 0.1960 ≈ 0.0000035
+
+Higher likelihood = the model finds the real data less surprising
+                  = better model of that data.
+
+PROBLEM: multiplying thousands of small numbers gives a number so
+tiny that the computer rounds it to 0.
+
+
+3. LOG LIKELIHOOD
+---------------------------------------------------------------------
+Log turns multiplication into addition:
+
+    log(a × b × c) = log(a) + log(b) + log(c)
+
+So for "emma":
+
+    (-3.04) + (-3.28) + (-3.68) + (-0.94) + (-1.63) = -12.57
+
+This is why the loop does:  log_likelihood += logprob
+
+Log is MONOTONIC (it only goes up as x goes up), so the model with
+the higher likelihood also has the higher log likelihood.
+The ranking of models does not change.
+
+
+4. UNDERSTANDING LOG FOR VALUES BETWEEN 0 AND 1
+---------------------------------------------------------------------
+torch.log is the NATURAL log (base e, e ≈ 2.718).
+log(x) asks: "to what power must I raise e to get x?"
+
+    e⁰  = 1        so  log(1)      =  0
+    e⁻¹ ≈ 0.368    so  log(0.368)  = -1
+    e⁻² ≈ 0.135    so  log(0.135)  = -2
+    e⁻⁵ ≈ 0.0067   so  log(0.0067) = -5
+
+A number smaller than 1 needs a NEGATIVE power (e⁻³ = 1/e³).
+
+GRAPH OF log(x):
+
+  log(x)
+    0.0 |                                                 *
+   -0.5 |                             *
+   -1.0 |                 *
+   -1.5 |          *
+   -2.0 |      *
+   -2.5 |   *
+   -3.0 | *
+   -3.5 | *
+   -4.0 |*
+   -4.5 |*
+   -5.0 |*
+    ... |*   keeps falling towards negative infinity
+        +--------------------------------------------------
+        0           0.25         0.5          0.75       1   x
+
+    x          log(x)
+    --------   ------
+    1             0
+    0.5         -0.69
+    0.1         -2.30
+    0.01        -4.61
+    0.001       -6.91
+    0.000001   -13.82
+    0          -infinity (PyTorch returns -inf)
+
+WHY NEGATIVE INFINITY?
+Every time x becomes 10 times smaller, log(x) drops by about 2.30.
+We can keep dividing by 10 forever without reaching 0, so the log
+keeps falling with no bottom. No finite power of e equals 0.
+
+THE SHAPE MATTERS:
+    near 1: almost flat.  0.9 -> 1.0     changes log by 0.11
+    near 0: very steep.   0.001 -> 0.101 changes log by 4.62
+
+Try it:
+    x = torch.tensor([1.0, 0.5, 0.1, 0.01, 0.001, 0.0])
+    print(torch.log(x))
+
+
+5. NEGATIVE LOG LIKELIHOOD (NLL)
+---------------------------------------------------------------------
+Probabilities are between 0 and 1, so their logs are zero or negative.
+In machine learning we like a LOSS: lower is better, 0 is perfect.
+So we flip the sign:  nll = -log_likelihood
+
+Flip the graph in section 4 upside down and you get -log(x).
+
+    prob given to      -log(prob)    meaning
+    correct char
+    --------------     ----------    --------------------------
+    1.0                0             perfectly sure and right
+    0.5                0.69          fairly good
+    0.037 (1/27)       3.30          random guessing (27 chars)
+    0.001              6.91          badly wrong
+    0                  infinity      said "impossible" but it happened
+
+The model is punished heavily for calling something that really
+happened "nearly impossible".
+
+
+6. AVERAGE NLL (THE FINAL LOSS)
+---------------------------------------------------------------------
+Divide by the number of bigrams, n:
+
+    "emma":  12.57 / 5 ≈ 2.51
+
+This lets us compare datasets of different sizes.
+For the first three words the lecture gets about 2.42, which is
+better than random guessing (3.30).
+
+
+7. SMOOTHING
+---------------------------------------------------------------------
+If any bigram in the data has probability 0, then log(0) = -inf and
+the loss becomes infinite.
+
+Fix: add fake counts before normalizing, e.g.  P = (N+1).float()
+(then divide each row by its sum). No bigram has zero probability.
+
+
+8. KARPATHY'S SUMMARY, EXPLAINED
+---------------------------------------------------------------------
+"Equivalent" means the SAME parameter values win at every step,
+even though the number itself changes.
+
+PARAMETERS = the adjustable numbers in the model
+    counting model: the probabilities in P
+    neural network: the weights
+"w.r.t." = "with respect to" = the things we are allowed to change.
+
+Line 1: MAXIMIZE the likelihood of the data w.r.t. model parameters
+        -> make the real names as probable as possible.
+
+Line 2: same as MAXIMIZING the log likelihood
+        -> log is monotonic, and now we add instead of multiply.
+
+Line 3: same as MINIMIZING the negative log likelihood
+        -> flip the sign so it behaves like a loss.
+
+Line 4: same as MINIMIZING the average negative log likelihood
+        -> divide by n; for a fixed dataset this does not change
+           which model is best.
+
+    step                       value for "emma"    better is
+    -----------------------    ----------------    ---------
+    likelihood                 0.0000035           higher
+    log likelihood             -12.57              higher
+    negative log likelihood    12.57               lower
+    average NLL                2.51                lower
+
+
+9. CONNECTION TO NEURAL NETWORKS
+---------------------------------------------------------------------
+Counting + normalizing already gives the P that maximizes the
+likelihood of a bigram model on the training data (before smoothing).
+
+A neural network instead LEARNS the probabilities:
+
+    random weights
+          |
+          v
+    predict probabilities
+          |
+          v
+    compute average NLL (the loss)
+          |
+          v
+    backpropagation: how does each weight affect the loss?
+          |
+          v
+    nudge weights to lower the loss
+          |
+          +----> repeat from "predict probabilities"
+
+With only one previous character as input, the network should end up
+with roughly the same probabilities and loss as the counting table.
+
+Why bother then? The network approach can be extended to use MANY
+previous characters, where a table of counts becomes impractically
+large.
+
+This NLL loss is also called CROSS-ENTROPY LOSS.
+In PyTorch: F.cross_entropy (it takes the raw network outputs,
+called logits, not probabilities).
+It is used in image classifiers and large language models.
+
+
+10. WHY LOG IS SO IMPORTANT
+---------------------------------------------------------------------
+- Numerical stability: adding logs avoids products collapsing to 0.
+- Easier gradients: the derivative of a sum is the sum of the
+  derivatives, much simpler than differentiating a long product.
+- Strong penalty for confident mistakes: -log(p) shoots up as p
+  approaches 0, giving a strong learning signal.
+- Pairs well with softmax: softmax uses exp to turn network outputs
+  into probabilities, and log undoes exp, so the math is clean.
+
+
+ONE LINE TO REMEMBER
+---------------------------------------------------------------------
+Training = make the real data more probable
+         = make the average negative log likelihood smaller.
+=====================================================================
+"""
+############################
+############################
+"""
+=====================================================================
+NOTES: "ANDREJ", THE N MATRIX AND RANDOM GUESSING
+Karpathy's lecture, around 1:00:00
+=====================================================================
+
+For Code: for w in words["andrej"]:
+
+1. WHY DOES "Andrej" (lowercase "andrej") GET A HIGH LOSS?
+---------------------------------------------------------------------
+Average NLL (nll/n) for "andrej" is about 3.039.
+Karpathy says this is because the bigram 'ej' is very uncommon:
+in the training names, 'e' is hardly ever followed by 'j'.
+So the model gives 'ej' a very low probability, which pushes the
+loss up.
+
+    bigram    prob      -log(prob)    (approximate values)
+    ------    ------    ----------
+    .a        0.138     1.98
+    an        0.160     1.83
+    nd        0.038     3.26
+    dr        0.077     2.56
+    re        0.134     2.01
+    ej        0.0027    5.91   <-- the culprit
+    j.        0.024     3.72
+
+'ej' gets about 0.27%, well below random guessing (about 3.7%).
+Without it, the average of the other six would be about 2.56.
+
+This reflects only this dataset, not how good the name "Andrej" is.
+
+
+2. WHERE DO THE BIGRAM COUNTS COME FROM? THE N MATRIX
+---------------------------------------------------------------------
+N is built by going through all the names in names.txt (about 32,000)
+and counting every adjacent pair of characters.
+That counting IS the "training" of this model.
+The matplotlib grid is a picture of N.
+
+- N is 27 x 27: 26 letters plus '.'
+- row    = current character
+- column = next character
+- N holds COUNTS
+- P holds PROBABILITIES: N (plus 1 if smoothing) with each row
+  divided by its row total
+
+For 'ej': row 'e', column 'j' has a count of just 55.
+Row 'e' has about 20,400 counts in total, so:
+
+    55 / 20,400 ≈ 0.0027 = 0.27%
+
+"Uncommon" is relative to the ROW: 55 times is tiny compared with
+all the times something followed 'e'.
+
+Code to check:
+    i, j = stoi['e'], stoi['j']
+    print(N[i, j].item())      # times j followed e
+    print(N[i].sum().item())   # times anything followed e
+    print(P[i, j].item())      # roughly the first / the second
+
+
+3. WHAT IS RANDOM GUESSING AND HOW IS IT CALCULATED?
+---------------------------------------------------------------------
+A model that has learned NOTHING. It treats all 27 characters as
+equally likely, whatever the current character is.
+
+    probability of each = 1/27 ≈ 0.037
+    loss = -log(1/27) = log(27) ≈ 3.30
+
+Every bigram gets the same loss, so the average is also 3.30,
+on any dataset.
+
+Code to check:
+    p = torch.tensor(1/27)
+    print(-torch.log(p))   # tensor(3.2958)
+
+It works as a BASELINE:
+
+    average NLL    what it means
+    -----------    --------------------------------------
+    0              perfect, always certain and right
+    about 2.45     our bigram model on all the names
+    3.30           knows nothing
+    above 3.30     worse than knowing nothing on this data
+
+"andrej" scores 3.04, only a little better than guessing, mostly
+because of 'ej'.
+
+Without smoothing, a bigram with a count of 0 would make the loss
+infinite, which is far worse than guessing.
+=====================================================================
+"""
+
+########################################################################################################
+########################################################################################################
+print("***** Switching from counting to a neural network, and the first step is to build the training data for it. *****")
+"""
+=====================================================================
+WHAT ARE WE TRYING TO ACHIEVE? (around 1:07:00 of the lecture)
+=====================================================================
+
+So far we built the bigram model by COUNTING (the N matrix).
+Now we want a NEURAL NETWORK to learn the same thing.
+
+Step one is to create the training data: pairs of (input, target).
+
+    xs = current character  (input to the network)
+    ys = next character     (the correct answer / label)
+
+Both are stored as numbers using stoi:  '.' = 0, 'a' = 1 ... 'z' = 26
+
+EXAMPLE with the first word "emma"  ->  . e m m a .
+
+    example    input -> target    xs    ys
+    -------    ---------------    --    --
+    1          .  ->  e            0     5
+    2          e  ->  m            5    13
+    3          m  ->  m           13    13
+    4          m  ->  a           13     1
+    5          a  ->  .            1     0
+
+    xs = [ 0,  5, 13, 13,  1]
+    ys = [ 5, 13, 13,  1,  0]
+
+When the input is xs[i], we want the network to give a HIGH
+probability to ys[i].
+
+Before:  N[ix1, ix2] += 1   (count the pair)
+Now:     store the pair, and let the network learn from it.
+
+WHAT COMES NEXT:
+    1. one-hot encode xs (index -> vector of 27 zeros with a single 1)
+    2. multiply by a 27 x 27 matrix of random weights W
+    3. softmax -> 27 probabilities for each input
+    4. pick the probability given to each ys[i], take average NLL
+    5. use gradient descent to adjust W and lower that loss
+=====================================================================
+"""
+
+# requires: words, stoi and torch from the earlier cells
+
+# two empty lists: xs for the inputs, ys for the targets
+xs, ys = [], []
+
+# loop over only the first word ("emma"), to keep the example small
+for w in words[:1]:
+  # split the word into characters and add '.' at the start and end
+  chs = ['.'] + list(w) + ['.']
+  # pair each character with the one after it: (.,e) (e,m) (m,m) ...
+  for ch1, ch2 in zip(chs, chs[1:]):
+    # index of the current character (the input)
+    ix1 = stoi[ch1]
+    # index of the next character (the target)
+    ix2 = stoi[ch2]
+    # show the pair, so we can see each training example
+    print(ch1, ch2)
+    # save the input index
+    xs.append(ix1)
+    # save the target index, at the same position as its input
+    ys.append(ix2)
+
+# convert the list of inputs to a tensor, which PyTorch can compute with
+xs = torch.tensor(xs)
+# do the same for the targets
+ys = torch.tensor(ys)
+# print the inputs: tensor([ 0,  5, 13, 13,  1])
+print("xs", xs)
+# print the targets: tensor([ 5, 13, 13,  1,  0])
+print("ys", ys)
+
+
+"""
+=====================================================================
+ONE-HOT ENCODING
+=====================================================================
+
+WHAT IS IT?
+A way to write a LABEL (category) as a list of zeros with a single 1.
+The POSITION of the 1 says which category it is ("one" is "hot").
+
+Small example with only 4 characters:
+
+    character    index    one-hot vector
+    ---------    -----    --------------
+    .            0        [1, 0, 0, 0]
+    a            1        [0, 1, 0, 0]
+    b            2        [0, 0, 1, 0]
+    c            3        [0, 0, 0, 1]
+
+
+WHY NOT FEED THE INDEX DIRECTLY?
+The index is only a name tag. m = 13 and e = 5 does NOT mean that m
+is "bigger" than e. A neuron MULTIPLIES its input by a weight, so
+feeding 13 would give a signal 2.6 times as strong as feeding 5.
+With one-hot, every character has the same strength and its own
+separate weight.
+
+
+OUR DATA: "emma"  ->  . e m m a .
+
+    inputs:   .   e    m    m   a
+    xs    = [ 0,  5,  13,  13,  1 ]
+
+             xs                    xenc  (5 rows x 27 columns)
+                            col:   0 1 2 3 4 5 ... 13 ... 26
+            [ 0]  .   ---->        1 0 0 0 0 0 ...  0 ...  0
+            [ 5]  e   ---->        0 0 0 0 0 1 ...  0 ...  0
+            [13]  m   ---->        0 0 0 0 0 0 ...  1 ...  0
+            [13]  m   ---->        0 0 0 0 0 0 ...  1 ...  0
+            [ 1]  a   ---->        0 1 0 0 0 0 ...  0 ...  0
+
+    shape: (5,)  ---->  (5, 27)
+           5 examples, 27 possible characters
+
+
+WHAT THE plt.imshow PLOT SHOWS (# = yellow = 1,  . = purple = 0)
+
+             0    5       13                      26
+             |    |       |                       |
+    row 0    # . . . . . . . . . . . . . . . . . . . . . . . . . .
+    row 1    . . . . . # . . . . . . . . . . . . . . . . . . . . .
+    row 2    . . . . . . . . . . . . . # . . . . . . . . . . . . .
+    row 3    . . . . . . . . . . . . . # . . . . . . . . . . . . .
+    row 4    . # . . . . . . . . . . . . . . . . . . . . . . . . .
+
+    rows    = input examples
+    columns = possible characters
+    Rows 2 and 3 are identical because both inputs are 'm'.
+
+
+WHY IS THIS USEFUL? (next step in the lecture)
+
+    W = torch.randn((27, 27))   # random weights
+    out = xenc @ W              # shape (5, 27)
+
+The zeros cancel all other rows of W, and the single 1 keeps one row.
+So out[1] (input 'e', index 5) is the same as W[5].
+This is like looking up N[5] in the counting model, except that the
+numbers in W are LEARNED.
+
+
+HOW TO THINK ABOUT IT NEXT TIME
+    1. Is the number a quantity (age, price) or a label (character,
+       colour, class)?  Labels are candidates for one-hot.
+    2. How many possible labels? That is num_classes.
+    3. Shape gains one dimension: (5,) -> (5, 27)
+=====================================================================
+"""
+
+# requires: xs and torch from the earlier cells
+
+# turn each index in xs into a vector of length 27 with a single 1;
+# num_classes=27 fixes the length (26 letters + '.'),
+# .float() converts integers to decimals, so we can multiply by weights
+xenc = F.one_hot(xs, num_classes=27).float()
+# print the matrix: one row per input character
+print("xenc: ", xenc)
+# (5, 27): 5 examples, 27 values each
+print("xenc.shape: ", xenc.shape)
+# torch.float32, thanks to .float()
+print("xenc.dtype: ", xenc.dtype)
+# draw the matrix as a grid of coloured cells
+plt.imshow(xenc)
+# display the picture on screen
+plt.show()
